@@ -10,7 +10,7 @@ import Crumbs from '@/app/_ui/Crumbs';
 import { FormattedNotes } from '@/app/notes-format';
 import { IconPencil, IconArchive, IconRestore, IconCalendar, IconTrophy, IconCheck } from '@/app/icons';
 import { fmtDay, fmtRange } from '@/lib/challenges';
-import { SCORE_MAX, fmtAvg, fmtPct, fmtScore, matchupFor, parseScore, plusDays } from '@/lib/duel';
+import { SCORE_MAX, fmtAvg, fmtPct, fmtScore, matchupFor, opponentsOf, parseScore, plusDays } from '@/lib/duel';
 import { StatusChip } from './ChallengeCard';
 import { Medal } from './Medal';
 
@@ -40,8 +40,30 @@ function ScoreForm({ label, hint, busy, onSave, id }) {
   );
 }
 
+// The 3-way consolation day (7 players): the lowest score takes 7th, the other two play for 5th on the last day.
+function Trio({ m, names, me, today }) {
+  return (
+    <div className={`du-match${m.decided ? ' decided' : ''}${m.play_date === today ? ' today' : ''}`}>
+      <span className="du-match-label">{m.label}</span>
+      {m.pending ? <span className="du-side"><span className="du-name">The three quarterfinal losers</span></span> : m.entrants.map((e) => {
+        const out = m.out_id === e.id;
+        return (
+          <span key={e.id} className={`du-side${m.decided && !out ? ' won' : ''}${e.id === me ? ' me' : ''}`}>
+            <span className="du-seed">{e.seed}</span>
+            <span className="du-name">{names[e.id] || 'Someone'}{out ? ' · 7th' : ''}</span>
+            <span className="du-pts">{e.score != null ? fmtScore(e.score) : m.decided ? '0' : m.play_date <= today ? '…' : ''}</span>
+          </span>
+        );
+      })}
+      {m.decided && m.tie_break && <span className="du-note">Tied for lowest: the worse seed takes 7th</span>}
+      {!m.decided && !m.pending && <span className="du-note">Lowest score takes 7th; the other two play for 5th</span>}
+    </div>
+  );
+}
+
 // One matchup. Round robin rows carry winner 'a' | 'b' | 'tie'; tournament rows winner_id, seeds and byes.
 function Match({ m, names, me, today, label }) {
+  if (m.trio) return <Trio m={m} names={names} me={me} today={today} />;
   const aWon = m.winner === 'a' || (m.winner_id && m.winner_id === m.a);
   const bWon = m.winner === 'b' || (m.winner_id && m.winner_id === m.b);
   const side = (id, score, seed, won) => (
@@ -132,7 +154,7 @@ export default function DuelView({ initial, viewer }) {
 
   const isDay = b.days.all.includes(today);
   const myToday = me ? matchupFor(b, me, today) : null;
-  const myOpp = myToday ? (myToday.a === me ? myToday.b : myToday.a) : null;
+  const myOpp = myToday ? opponentsOf(myToday, me, names) : null;
   const mineToday = me ? scoreOf(me, today) : null;
   const mineYesterday = me ? scoreOf(me, yesterday) : null;
   const todays = isDay ? [...b.rr.filter((m) => m.play_date === today), ...b.tournament.matches.filter((m) => m.play_date === today)] : [];
@@ -191,7 +213,7 @@ export default function DuelView({ initial, viewer }) {
             <>
               <p className="du-today-line">
                 <b>{short(today)}</b>
-                {myToday ? <> · You vs <b>{myOpp ? names[myOpp] : 'TBD'}</b>{myToday.label ? ` (${myToday.label})` : ''}</> : ' · You sit out today, but your score still counts toward your points and average.'}
+                {myToday ? <> · You vs <b>{myOpp || 'TBD'}</b>{myToday.label ? ` (${myToday.label})` : ''}</> : ' · You sit out today, but your score still counts toward your points and average.'}
                 {mineToday ? <> · Your score: <b>{fmtScore(mineToday.score)}</b></> : null}
               </p>
               {data.can.score_today && (
