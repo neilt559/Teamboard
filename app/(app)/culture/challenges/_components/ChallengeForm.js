@@ -10,6 +10,7 @@ import { AGGREGATIONS, GROUP_RANKS, LIMITS, MAX_RANGE_DAYS, fmtRange, monthRange
 import { CELLS, DEFAULT_RULES, DEFAULT_SQUARES, SQUARE_MAX, shuffle } from '@/lib/bingo';
 import { DEFAULT_RULES as CHILI_RULES, datesFor, isYmd, MAX_CHILIS } from '@/lib/chili';
 import { addDays, daysBetween } from '@/lib/time';
+import { DEFAULT_RULES as DUEL_RULES, MAX_PLAYERS, MIN_PLAYERS, duelDays, fridayFinishStart, isWeekday, rrRounds } from '@/lib/duel';
 
 // New / edit challenge (design §10(a) "Configuration"; organizers). A draft editor (design §7.4): the base is
 // frozen when the form opens, Save sends only the changed fields (text ones with their base), and a 409 keeps the
@@ -30,6 +31,7 @@ const LABELS = { title: 'Title', description: 'Description', metric_label: 'What
 
 const BINGO_FIELDS = ['squares_text', 'office_ids'];
 const CHILI_FIELDS = ['chilis_key'];
+const DUEL_FIELDS = ['player_ids'];
 // A chili row's identity for change detection (what is saved: the week, the cook).
 const chiliKey = (rows) => JSON.stringify((rows || []).map((r) => [r.id || '', r.week_of || '', r.cook_user_id || '', r.cook_user_id ? '' : (r.cook_name || '').trim()]));
 let rowSeq = 0;
@@ -37,23 +39,24 @@ const newRow = (x = {}) => ({ key: `r${++rowSeq}`, id: '', week_of: '', cook_use
 const squareLines = (text) => String(text || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 const idsKey = (ids) => [...ids].map(String).sort().join(',');
 
-const fromChallenge = (c, offices, schedule = []) => ({
+const fromChallenge = (c, offices, schedule = [], players = []) => ({
   title: c.title || '', description: c.description || '', metric_label: c.metric_label || 'Points', unit: c.unit || '',
   aggregation: c.aggregation || 'sum', higher_is_better: c.higher_is_better !== false, group_rank: c.group_rank || 'avg',
   starts_on: c.starts_on, ends_on: c.ends_on, office_id: c.office_id ? String(c.office_id) : '',
-  kind: c.kind === 'bingo' || c.kind === 'chili' ? c.kind : 'stats',
+  kind: c.kind === 'bingo' || c.kind === 'chili' || c.kind === 'duel' ? c.kind : 'stats',
+  player_ids: idsKey(players),
   squares_text: (c.squares || []).join('\n'),
   office_ids: idsKey(offices.filter((o) => o.playing).map((o) => o.id)),
   chilis: schedule.map((x) => newRow({ id: x.id, week_of: x.week_of, cook_user_id: x.cook_user_id, cook_name: x.cook_name, other: !x.cook_user_id, count: x.count })),
   chilis_key: chiliKey(schedule),
 });
 
-export default function ChallengeForm({ mode, challenge = null, defaults = null, offices = [], today, cooks = [], schedule = [], homeOfficeId = '' }) {
+export default function ChallengeForm({ mode, challenge = null, defaults = null, offices = [], today, cooks = [], schedule = [], players = [], homeOfficeId = '' }) {
   const router = useRouter();
-  const start = challenge ? fromChallenge(challenge, offices, schedule) : {
+  const start = challenge ? fromChallenge(challenge, offices, schedule, players) : {
     title: '', description: '', metric_label: 'Miles', unit: 'mi', aggregation: 'sum', higher_is_better: true, group_rank: 'avg',
     starts_on: defaults?.starts_on, ends_on: defaults?.ends_on, office_id: '',
-    kind: 'stats', squares_text: '', office_ids: '', chilis: [], chilis_key: '[]',
+    kind: 'stats', squares_text: '', office_ids: '', chilis: [], chilis_key: '[]', player_ids: '',
   };
   const [base, setBase] = useState(start);          // frozen when the form opened (edit)
   const [f, setF] = useState(start);
@@ -72,8 +75,20 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   const isEdit = mode === 'edit';
   const bingo = f.kind === 'bingo';
   const chili = f.kind === 'chili';
-  const stats = !bingo && !chili;
-  const changed = [...FIELDS, ...(bingo ? BINGO_FIELDS : []), ...(chili ? CHILI_FIELDS : [])].filter((k) => f[k] !== base[k]);
+  const duel = f.kind === 'duel';
+  const stats = !bingo && !chili && !duel;
+  const changed = [...FIELDS, ...(bingo ? BINGO_FIELDS : []), ...(chili ? CHILI_FIELDS : []), ...(duel ? DUEL_FIELDS : [])].filter((k) => f[k] !== base[k]);
+  // A 1v1's players, draw and start are set once it starts (the server refuses too).
+  const duelLocked = duel && isEdit && !!today && today >= base.starts_on;
+  const picked = new Set(f.player_ids ? f.player_ids.split(',') : []);
+  const togglePlayer = (id) => {
+    const next = new Set(picked);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setMany({ player_ids: idsKey(next), ...duelSpan(f.starts_on, next.size) });
+  };
+  // The end follows the start and the player count (the round robin, then 3 tournament days).
+  const duelSpan = (start, n) => (isWeekday(start) && n >= MIN_PLAYERS ? { starts_on: start, ends_on: duelDays(start, n).ends_on } : { starts_on: start });
+  const setDuelStart = (d) => setMany(duelSpan(d, picked.size));
   // The chili schedule: every change re-derives the dates (first chili's Monday to the last chili's Friday).
   const setChiliRows = (rows) => {
     const span = datesFor(rows.map((r) => r.week_of).filter(isYmd));
@@ -93,6 +108,14 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   // through the end of the month; switching back leaves what was typed.
   const pickKind = (kind) => {
     if (kind === f.kind) return;
+    if (kind === 'duel') {
+      const first = fridayFinishStart(Math.max(picked.size, 7), today);
+      const patch = { kind, ...duelSpan(first, Math.max(picked.size, 7)) };
+      if (!f.title.trim()) patch.title = `${new Date(`${duelDays(first, 7).ends_on}T12:00:00Z`).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })} GeoGuessr 1v1`;
+      if (!f.description.trim()) { patch.description = DUEL_RULES; setEditorKey((n) => n + 1); }
+      setMany(patch);
+      return;
+    }
     if (kind === 'chili') {
       const patch = { kind };
       if (!f.title.trim()) patch.title = 'Chili Cook-Off';
@@ -128,6 +151,10 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
     if (!f.ends_on) b.ends_on = 'Pick the end date.';
     if (f.starts_on && f.ends_on && f.ends_on < f.starts_on) b.ends_on = 'The end date can’t be before the start date.';
     else if (f.starts_on && f.ends_on && daysBetween(f.starts_on, f.ends_on) + 1 > MAX_RANGE_DAYS) b.ends_on = 'A challenge can run for a year at most.';
+    if (duel) {
+      if (!isWeekday(f.starts_on)) b.starts_on = 'Pick the weekday the round robin starts.';
+      if (picked.size < MIN_PLAYERS || picked.size > MAX_PLAYERS) b.player_ids = `Pick ${MIN_PLAYERS} to ${MAX_PLAYERS} players (${picked.size} picked).`;
+    }
     if (chili) {
       if (!f.chilis.length) b.chilis = 'Add at least one chili week.';
       else if (f.chilis.some((r) => !isYmd(r.week_of))) b.chilis = 'Pick the week for every chili.';
@@ -152,6 +179,8 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
         const chiliBody = () => f.chilis.map((r) => ({ week_of: r.week_of, cook_user_id: r.cook_user_id || null, cook_name: r.cook_user_id ? '' : r.cook_name }));
         const body = bingo
           ? { kind: 'bingo', title: f.title, description: f.description, starts_on: f.starts_on, ends_on: f.ends_on, squares, office_ids: [...playing] }
+          : duel
+            ? { kind: 'duel', title: f.title, description: f.description, starts_on: f.starts_on, player_ids: [...picked] }
           : chili
             ? { kind: 'chili', title: f.title, description: f.description, starts_on: f.starts_on, ends_on: f.ends_on, office_id: f.office_id || null, chilis: chiliBody() }
             : { ...rest, kind: 'stats', office_id: f.office_id || null };
@@ -166,6 +195,8 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
       for (const k of changed) {
         if (k === 'squares_text') { body.squares = squares; continue; }
         if (k === 'office_ids') { body.office_ids = [...playing]; continue; }
+        if (k === 'player_ids') { body.player_ids = [...picked]; continue; }
+        if (duel && (k === 'ends_on' || k === 'office_id')) continue;   // follows the start / not used
         if (k === 'chilis_key') { body.chilis = f.chilis.map((r) => ({ id: r.id || null, week_of: r.week_of, cook_user_id: r.cook_user_id || null, cook_name: r.cook_user_id ? '' : r.cook_name })); continue; }
         body[k] = k === 'office_id' ? (f.office_id || null) : f[k];
         if (TEXT.includes(k)) bases[k] = baseOverride && k in baseOverride ? baseOverride[k] : base[k];
@@ -204,7 +235,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   return (
     <div className="ch-page ch-form-page">
       <div className="proj-head">
-        <h1 className="wi-h"><IconMedal size={24} /> {isEdit ? (bingo ? 'Edit CAGEO' : chili ? 'Edit chili cook-off' : 'Edit challenge') : 'New challenge'}</h1>
+        <h1 className="wi-h"><IconMedal size={24} /> {isEdit ? (bingo ? 'Edit CAGEO' : chili ? 'Edit chili cook-off' : duel ? 'Edit GeoGuessr 1v1' : 'Edit challenge') : 'New challenge'}</h1>
       </div>
       <form className="ch-form ch-panel" onSubmit={(e) => { e.preventDefault(); send(); }} noValidate>
         {!isEdit && (
@@ -220,7 +251,11 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
               <label className={`ch-seg-opt${chili ? ' on' : ''}`}>
                 <input type="radio" name="kind" value="chili" checked={chili} onChange={() => pickKind('chili')} /> Chili cook-off
               </label>
+              <label className={`ch-seg-opt${duel ? ' on' : ''}`}>
+                <input type="radio" name="kind" value="duel" checked={duel} onChange={() => pickKind('duel')} /> GeoGuessr 1v1
+              </label>
             </div>
+            {duel && <span className="ch-hint">Individual GeoGuessr: a random round robin Monday to Friday (one matchup a day, higher daily score wins), then a seeded tournament the next Monday to Wednesday with games for every place. Winners: the tournament champion and the highest average score.</span>}
             {chili && <span className="ch-hint">One chili a week, rated 1 to 10 by everyone, blind and secret. The best average wins, revealed after the last chili.</span>}
             {bingo && <span className="ch-hint">Offices share one 5×5 card and mark one square a day for what their GeoGuessr round earned (honor system). Prizes: first CAGEO (five in a row) and four corners.</span>}
           </fieldset>
@@ -238,7 +273,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
         <label className="ch-field">
           <span className="ch-label">Title</span>
           <input className={`field ch-input${bad.title ? ' ch-bad' : ''}`} maxLength={LIMITS.title} value={f.title}
-            onChange={(e) => set('title', e.target.value)} placeholder={bingo ? 'October CAGEO' : chili ? 'Chili Cook-Off' : 'October Step Challenge'} />
+            onChange={(e) => set('title', e.target.value)} placeholder={bingo ? 'October CAGEO' : chili ? 'Chili Cook-Off' : duel ? 'December GeoGuessr 1v1' : 'October Step Challenge'} />
           {bad.title && <span className="ch-field-err">{bad.title}</span>}
         </label>
         <div className="ch-field">
@@ -306,7 +341,44 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
             {bad.chilis && <span className="ch-field-err">{bad.chilis}</span>}
           </div>
         )}
-        {!chili && (
+        {duel && (
+          <>
+            <div className="ch-field">
+              <span className="ch-label">Round robin starts <span className="ch-opt">(a weekday; weekends are skipped)</span></span>
+              <div className="ch-ideas-row">
+                <input type="date" className={`field ch-input${bad.starts_on ? ' ch-bad' : ''}`} value={f.starts_on || ''} disabled={duelLocked}
+                  onChange={(e) => setDuelStart(e.target.value)} aria-label="Round robin start (a weekday)" />
+                {!duelLocked && picked.size >= MIN_PLAYERS && (
+                  <button type="button" className="ch-idea" onClick={() => setDuelStart(fridayFinishStart(picked.size, today))}>End the round robin on a Friday</button>
+                )}
+              </div>
+              {isWeekday(f.starts_on) && picked.size >= MIN_PLAYERS && (() => {
+                const d = duelDays(f.starts_on, picked.size);
+                return <span className="ch-hint">{picked.size} players: everyone plays everyone once, so the round robin takes {rrRounds(picked.size)} weekdays ({fmtRange(d.rr[0], d.rr[d.rr.length - 1])}){picked.size % 2 ? ', each player sits out one day' : ''} · tournament {fmtRange(d.tourney[0], d.tourney[2])}</span>;
+              })()}
+              {bad.starts_on && <span className="ch-field-err">{bad.starts_on}</span>}
+            </div>
+            <fieldset className="ch-fieldset">
+              <legend className="ch-label">Players <span className="ch-opt">({picked.size} picked; {MIN_PLAYERS} to {MAX_PLAYERS}; each enters their own daily score)</span></legend>
+              <div className="ch-seg du-form-players">
+                {cooks.map((u) => {
+                  const on = picked.has(u.id);
+                  return (
+                    <label key={u.id} className={`ch-seg-opt${on ? ' on' : ''}`}>
+                      <input type="checkbox" checked={on} disabled={duelLocked} onChange={() => togglePlayer(u.id)} />
+                      {u.name}{u.office ? <span className="ch-opt"> {u.office}</span> : null}
+                    </label>
+                  );
+                })}
+              </div>
+              {bad.player_ids && <span className="ch-field-err">{bad.player_ids}</span>}
+              {duelLocked
+                ? <span className="ch-hint">The 1v1 has started, so the players, the matchups and the dates are set.</span>
+                : <span className="ch-hint">The round robin matchups are drawn at random when you save (and again whenever the players change, until it starts).</span>}
+            </fieldset>
+          </>
+        )}
+        {!chili && !duel && (
         <div className="ch-field">
           <span className="ch-label">Dates</span>
           <div className="ch-form-row ch-dates">
@@ -366,7 +438,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
             </div>
           </>
         )}
-        {!bingo && (
+        {!bingo && !duel && (
         <div className="ch-form-row">
           <label className="ch-field">
             <span className="ch-label">{chili ? 'Who rates' : 'Who takes part'}</span>
@@ -388,7 +460,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
         <div className="ch-form-actions">
           <Link href={isEdit ? `/culture/challenges/${challenge.id}` : '/culture/challenges'} prefetch={false} className="btn btn-plain">Cancel</Link>
           <button type="submit" className="btn btn-lime wi" disabled={busy || (isEdit && !changed.length)}>
-            <IconCheck size={15} /> {busy ? 'Saving…' : isEdit ? 'Save changes' : bingo ? 'Create CAGEO' : chili ? 'Create cook-off' : 'Create challenge'}
+            <IconCheck size={15} /> {busy ? 'Saving…' : isEdit ? 'Save changes' : bingo ? 'Create CAGEO' : chili ? 'Create cook-off' : duel ? 'Create 1v1' : 'Create challenge'}
           </button>
         </div>
       </form>

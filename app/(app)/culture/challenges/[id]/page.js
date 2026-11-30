@@ -4,6 +4,7 @@ import { loadChallengePage } from '@/lib/queries/challenges';
 import ChallengeView from '../_components/ChallengeView';
 import BingoView from '../_components/BingoView';
 import ChiliView from '../_components/ChiliView';
+import DuelView from '../_components/DuelView';
 
 // /culture/challenges/[id]: one challenge (design §2.1, §10(a); agent K1): "Log my stats", my entries (edit and
 // delete my own until the end date + 3 days), my standing and the leaderboards (Individuals / Offices / Departments).
@@ -28,5 +29,6 @@ export default async function ChallengePage({ params }) {
   if (!data) notFound();
   if (data.challenge.kind === 'bingo') return <BingoView initial={data} viewer={publicViewer(viewer)} />;
   if (data.challenge.kind === 'chili') return <ChiliView initial={data} />;
+  if (data.challenge.kind === 'duel') return <DuelView initial={data} viewer={publicViewer(viewer)} />;
   return <ChallengeView initial={data} viewer={publicViewer(viewer)} />;
 }

@@ -6,6 +6,7 @@ import { isOrganizer } from '@/lib/policy';
 import { chicagoToday } from '@/lib/time';
 import { listChallengeOffices, loadChallengeRow } from '@/lib/queries/challenges';
 import { chiliSchedule, listCookChoices } from '@/lib/queries/chili';
+import { duelSetup } from '@/lib/queries/duel';
 import { IconMedal } from '@/app/icons';
 import ChallengeForm from '../../_components/ChallengeForm';
 
@@ -38,8 +39,9 @@ export default async function EditChallengePage({ params }) {
   const challenge = await loadChallengeRow(params.id);
   if (!challenge) notFound();
   const chili = challenge.kind === 'chili';
-  const [offices, cooks, schedule] = await Promise.all([listChallengeOffices(challenge.office_id, challenge.kind === 'bingo' ? challenge.id : null),
-    chili ? listCookChoices() : [], chili ? chiliSchedule(challenge.id) : []]);
-  return <ChallengeForm key={challenge.updated_at || challenge.id} mode="edit" challenge={challenge} offices={offices} cooks={cooks} schedule={schedule}
+  const duel = challenge.kind === 'duel';
+  const [offices, cooks, schedule, players] = await Promise.all([listChallengeOffices(challenge.office_id, challenge.kind === 'bingo' ? challenge.id : null),
+    chili || duel ? listCookChoices() : [], chili ? chiliSchedule(challenge.id) : [], duel ? duelSetup(challenge.id) : []]);
+  return <ChallengeForm key={challenge.updated_at || challenge.id} mode="edit" challenge={challenge} offices={offices} cooks={cooks} schedule={schedule} players={players}
     today={chicagoToday(nowFromRequestContext())} />;
 }

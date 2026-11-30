@@ -23,6 +23,8 @@ import './styles/project-strip.css';
 import './styles/challenges.css';
 // Office bingo (2026-10-19): the bingo challenge page and its summary on the challenge cards.
 import './styles/bingo.css';
+// GeoGuessr 1v1 (2026-11-30): the 1v1 challenge page.
+import './styles/duel.css';
 
 export const metadata = {
   title: { default: 'TeamBoard', template: '%s · TeamBoard' },

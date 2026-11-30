@@ -73,3 +73,23 @@ export function ChiliLine({ c, short = false }) {
     </span>
   );
 }
+
+// A GeoGuessr 1v1 on the cards: the viewer's matchup today (and whether their score is in), the round robin leader
+// and the best average; once it's over, both winners.
+export function DuelLine({ c, short = false }) {
+  const z = c.duel || {};
+  if (z.phase === 'done') {
+    return (
+      <span className="bg-sum-wins">
+        <span className={`bg-sum-win${z.champion ? '' : ' is-open'}`}><IconTrophy size={13} /> Champion: <b>{z.champion || 'TBD'}</b></span>
+        <span className={`bg-sum-win${(z.top_average_names || []).length ? '' : ' is-open'}`}><IconTrophy size={13} /> Best average: <b>{(z.top_average_names || []).join(' and ') || 'none'}</b></span>
+      </span>
+    );
+  }
+  const bits = [];
+  if (z.my_matchup) bits.push(`Today: you vs ${z.my_matchup.opponent || 'a bye'}${z.scored_today ? ' (score in)' : ''}`);
+  if (z.phase === 'upcoming') bits.push(`${z.players || 0} players`);
+  if (z.leader) bits.push(`Leading: ${z.leader.name} ${z.leader.wins}-${z.leader.losses}${z.leader.ties ? `-${z.leader.ties}` : ''}`);
+  if (!short && z.top_average) bits.push(`Best average: ${z.top_average.name} ${Math.round(z.top_average.average).toLocaleString('en-US')}`);
+  return <span className="ch-w-me">{bits.join(' · ') || 'Round robin, then a seeded tournament'}</span>;
+}
