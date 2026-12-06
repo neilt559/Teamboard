@@ -354,7 +354,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
               </div>
               {isWeekday(f.starts_on) && picked.size >= MIN_PLAYERS && (() => {
                 const d = duelDays(f.starts_on, picked.size);
-                return <span className="ch-hint">{picked.size} players: everyone plays everyone once, so the round robin takes {rrRounds(picked.size)} weekdays ({fmtRange(d.rr[0], d.rr[d.rr.length - 1])}){picked.size % 2 ? ', each player sits out one day' : ''} · tournament {fmtRange(d.tourney[0], d.tourney[2])}</span>;
+                return <span className="ch-hint">{picked.size} players: everyone plays everyone once, so the round robin takes {rrRounds(picked.size)} weekdays ({fmtRange(d.rr[0], d.rr[d.rr.length - 1])}){picked.size % 2 ? ', each player sits out one day' : ''} · tournament {fmtRange(d.tourney[0], d.tourney[2])}{picked.size === 9 ? ' (top 8 make the championship bracket; 9th starts in the loser bracket)' : ''}</span>;
               })()}
               {bad.starts_on && <span className="ch-field-err">{bad.starts_on}</span>}
             </div>

@@ -45,6 +45,8 @@
 .du-pts { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .du-bye { color: var(--muted); font-weight: 400; font-style: italic; }
 .du-note { font-size: 11.5px; color: var(--muted); }
+.du-wait { color: var(--ink-2); }
+.du-drop { border-style: dashed; background: transparent; }
 
 /* standings + tournament side by side */
 .du-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 12px; margin: 12px 0; }
