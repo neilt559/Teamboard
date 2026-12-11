@@ -40,7 +40,7 @@ export default async function EditChallengePage({ params }) {
   if (!challenge) notFound();
   const chili = challenge.kind === 'chili';
   const duel = challenge.kind === 'duel';
-  const [offices, cooks, schedule, players] = await Promise.all([listChallengeOffices(challenge.office_id, challenge.kind === 'bingo' ? challenge.id : null),
+  const [offices, cooks, schedule, players] = await Promise.all([listChallengeOffices(challenge.office_id, challenge.kind === 'bingo' || challenge.kind === 'conquest' ? challenge.id : null),
     chili || duel ? listCookChoices() : [], chili ? chiliSchedule(challenge.id) : [], duel ? duelSetup(challenge.id) : []]);
   return <ChallengeForm key={challenge.updated_at || challenge.id} mode="edit" challenge={challenge} offices={offices} cooks={cooks} schedule={schedule} players={players}
     today={chicagoToday(nowFromRequestContext())} />;

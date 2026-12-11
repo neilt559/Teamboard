@@ -74,6 +74,32 @@ export function ChiliLine({ c, short = false }) {
   );
 }
 
+// World Conquest on the cards: each office's countries next to its globe color, and whether it has entered today's
+// game; once the season is over, the champion.
+export function ConquestLine({ c, short = false }) {
+  const z = c.conquest || {};
+  const offs = z.offices || [];
+  if (z.champion) {
+    return (
+      <span className="bg-sum-wins">
+        <span className="bg-sum-win"><IconTrophy size={13} /> {z.champion.length > 1 ? 'Co-champions' : 'Champion'}: <b>{z.champion.join(' and ')}</b></span>
+      </span>
+    );
+  }
+  if (!offs.length) return <span className="ch-w-me">No offices yet</span>;
+  return (
+    <span className="cq-line">
+      {offs.map((o) => (
+        <span key={o.id} className="cq-line-office">
+          <span className="cq-swatch" style={{ background: o.hex }} aria-hidden="true" />
+          {o.name} <b>{o.countries}</b>{short ? '' : ` ${o.countries === 1 ? 'country' : 'countries'}`}
+          {!short && z.phase === 'running' && o.entered_today ? <span className="cq-line-in"> (in today)</span> : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 // A GeoGuessr 1v1 on the cards: the viewer's matchup today (and whether their score is in), the round robin leader
 // and the best average; once it's over, both winners.
 export function DuelLine({ c, short = false }) {

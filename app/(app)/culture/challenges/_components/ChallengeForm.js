@@ -11,6 +11,7 @@ import { CELLS, DEFAULT_RULES, DEFAULT_SQUARES, SQUARE_MAX, shuffle } from '@/li
 import { DEFAULT_RULES as CHILI_RULES, datesFor, isYmd, MAX_CHILIS } from '@/lib/chili';
 import { addDays, daysBetween } from '@/lib/time';
 import { DEFAULT_RULES as DUEL_RULES, MAX_PLAYERS, MIN_PLAYERS, duelDays, fridayFinishStart, isWeekday, rrRounds } from '@/lib/duel';
+import { DEFAULT_RULES as CONQUEST_RULES, COLORS, MAX_OFFICES, assignColors, colorOf, defaultColorKey, nextQuarter, quarterOf } from '@/lib/conquest';
 
 // New / edit challenge (design §10(a) "Configuration"; organizers). A draft editor (design §7.4): the base is
 // frozen when the form opens, Save sends only the changed fields (text ones with their base), and a 409 keeps the
@@ -18,6 +19,8 @@ import { DEFAULT_RULES as DUEL_RULES, MAX_PLAYERS, MIN_PLAYERS, duelDays, friday
 // Office bingo (2026-10-19, lib/bingo.js): a new challenge picks its kind first. A bingo challenge has no metric; it
 // has the playing offices (the GeoGuessr offices by default) and 25 squares, one per line, which Shuffle reorders
 // until an office marks its first square.
+// World Conquest (2026-12-11, lib/conquest.js): the playing offices again, each with its own color on the globe
+// (Charlotte CAGE Green, Asheville CAGE Gray, Chandler black by default); dates default to the next quarter.
 
 const IDEAS = [
   { key: 'steps', label: 'Steps', set: { metric_label: 'Steps', unit: 'steps', aggregation: 'sum', higher_is_better: true } },
@@ -32,6 +35,8 @@ const LABELS = { title: 'Title', description: 'Description', metric_label: 'What
 const BINGO_FIELDS = ['squares_text', 'office_ids'];
 const CHILI_FIELDS = ['chilis_key'];
 const DUEL_FIELDS = ['player_ids'];
+const CONQUEST_FIELDS = ['office_ids', 'colors_key'];
+const colorsKey = (m) => JSON.stringify(Object.keys(m || {}).sort().map((k) => [k, m[k]]));
 // A chili row's identity for change detection (what is saved: the week, the cook).
 const chiliKey = (rows) => JSON.stringify((rows || []).map((r) => [r.id || '', r.week_of || '', r.cook_user_id || '', r.cook_user_id ? '' : (r.cook_name || '').trim()]));
 let rowSeq = 0;
@@ -43,10 +48,12 @@ const fromChallenge = (c, offices, schedule = [], players = []) => ({
   title: c.title || '', description: c.description || '', metric_label: c.metric_label || 'Points', unit: c.unit || '',
   aggregation: c.aggregation || 'sum', higher_is_better: c.higher_is_better !== false, group_rank: c.group_rank || 'avg',
   starts_on: c.starts_on, ends_on: c.ends_on, office_id: c.office_id ? String(c.office_id) : '',
-  kind: c.kind === 'bingo' || c.kind === 'chili' || c.kind === 'duel' ? c.kind : 'stats',
+  kind: ['bingo', 'chili', 'duel', 'conquest'].includes(c.kind) ? c.kind : 'stats',
   player_ids: idsKey(players),
   squares_text: (c.squares || []).join('\n'),
   office_ids: idsKey(offices.filter((o) => o.playing).map((o) => o.id)),
+  colors: Object.fromEntries(offices.filter((o) => o.playing && o.color).map((o) => [o.id, o.color])),
+  colors_key: colorsKey(Object.fromEntries(offices.filter((o) => o.playing && o.color).map((o) => [o.id, o.color]))),
   chilis: schedule.map((x) => newRow({ id: x.id, week_of: x.week_of, cook_user_id: x.cook_user_id, cook_name: x.cook_name, other: !x.cook_user_id, count: x.count })),
   chilis_key: chiliKey(schedule),
 });
@@ -56,7 +63,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   const start = challenge ? fromChallenge(challenge, offices, schedule, players) : {
     title: '', description: '', metric_label: 'Miles', unit: 'mi', aggregation: 'sum', higher_is_better: true, group_rank: 'avg',
     starts_on: defaults?.starts_on, ends_on: defaults?.ends_on, office_id: '',
-    kind: 'stats', squares_text: '', office_ids: '', chilis: [], chilis_key: '[]', player_ids: '',
+    kind: 'stats', squares_text: '', office_ids: '', chilis: [], chilis_key: '[]', player_ids: '', colors: {}, colors_key: '[]',
   };
   const [base, setBase] = useState(start);          // frozen when the form opened (edit)
   const [f, setF] = useState(start);
@@ -76,8 +83,10 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   const bingo = f.kind === 'bingo';
   const chili = f.kind === 'chili';
   const duel = f.kind === 'duel';
-  const stats = !bingo && !chili && !duel;
-  const changed = [...FIELDS, ...(bingo ? BINGO_FIELDS : []), ...(chili ? CHILI_FIELDS : []), ...(duel ? DUEL_FIELDS : [])].filter((k) => f[k] !== base[k]);
+  const conquest = f.kind === 'conquest';
+  const stats = !bingo && !chili && !duel && !conquest;
+  const changed = [...FIELDS, ...(bingo ? BINGO_FIELDS : []), ...(chili ? CHILI_FIELDS : []), ...(duel ? DUEL_FIELDS : []),
+    ...(conquest ? CONQUEST_FIELDS : [])].filter((k) => f[k] !== base[k]);
   // A 1v1's players, draw and start are set once it starts (the server refuses too).
   const duelLocked = duel && isEdit && !!today && today >= base.starts_on;
   const picked = new Set(f.player_ids ? f.player_ids.split(',') : []);
@@ -99,10 +108,26 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   const squares = squareLines(f.squares_text);
   const marked = offices.some((o) => o.marked);          // an office has marked a square: the order is set
   const playing = new Set(f.office_ids ? f.office_ids.split(',') : []);
+  const nameOf = (id) => offices.find((o) => o.id === id)?.name || '';
+  // World Conquest: every playing office keeps a color of its own (a new one gets its default or the first free one).
+  const recolor = (ids, prefer) => assignColors([...ids].sort().map((id) => ({ id, name: nameOf(id) })), prefer);
   const toggleOffice = (id) => {
     const next = new Set(playing);
     if (next.has(id)) next.delete(id); else next.add(id);
+    if (conquest) {
+      const colors = recolor(next, f.colors);
+      setMany({ office_ids: idsKey(next), colors, colors_key: colorsKey(colors) });
+      return;
+    }
     set('office_ids', idsKey(next));
+  };
+  // Picking a color another office has swaps the two.
+  const setColor = (id, key) => {
+    const next = { ...f.colors };
+    const other = Object.keys(next).find((k) => k !== id && next[k] === key);
+    if (other) next[other] = next[id];
+    next[id] = key;
+    setMany({ colors: next, colors_key: colorsKey(next) });
   };
   // Switching a new challenge to bingo fills in the GeoGuessr card, the GeoGuessr offices, the rules and today
   // through the end of the month; switching back leaves what was typed.
@@ -113,6 +138,18 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
       const patch = { kind, ...duelSpan(first, Math.max(picked.size, 7)) };
       if (!f.title.trim()) patch.title = `${new Date(`${duelDays(first, 7).ends_on}T12:00:00Z`).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })} GeoGuessr 1v1`;
       if (!f.description.trim()) { patch.description = DUEL_RULES; setEditorKey((n) => n + 1); }
+      setMany(patch);
+      return;
+    }
+    if (kind === 'conquest') {
+      const patch = { kind };
+      if (!f.title.trim()) patch.title = 'World Conquest';
+      if (!f.description.trim()) { patch.description = CONQUEST_RULES; setEditorKey((n) => n + 1); }
+      const ids = f.office_ids ? playing
+        : new Set(offices.filter((o) => !o.archived && (o.geo_on || defaultColorKey(o.name))).map((o) => o.id));
+      const colors = recolor(ids, f.colors);
+      Object.assign(patch, { office_ids: idsKey(ids), colors, colors_key: colorsKey(colors) });
+      if (f.starts_on === defaults?.starts_on && f.ends_on === defaults?.ends_on && today) Object.assign(patch, nextQuarter(today));
       setMany(patch);
       return;
     }
@@ -160,6 +197,10 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
       else if (f.chilis.some((r) => !isYmd(r.week_of))) b.chilis = 'Pick the week for every chili.';
       else if (f.chilis.some((r) => !r.cook_user_id && !(r.cook_name || '').trim())) b.chilis = 'Pick or type the cook for every chili.';
     }
+    if (conquest) {
+      if (!playing.size) b.office_ids = 'Pick the offices that play.';
+      else if (playing.size > MAX_OFFICES) b.office_ids = `Pick ${MAX_OFFICES} offices at most.`;
+    }
     if (bingo) {
       if (squares.length !== CELLS) b.squares_text = `The card needs exactly ${CELLS} squares, one per line (it has ${squares.length}).`;
       else if (squares.some((q) => q.length > SQUARE_MAX)) b.squares_text = `Keep each square to ${SQUARE_MAX} characters.`;
@@ -181,6 +222,9 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
           ? { kind: 'bingo', title: f.title, description: f.description, starts_on: f.starts_on, ends_on: f.ends_on, squares, office_ids: [...playing] }
           : duel
             ? { kind: 'duel', title: f.title, description: f.description, starts_on: f.starts_on, player_ids: [...picked] }
+          : conquest
+            ? { kind: 'conquest', title: f.title, description: f.description, starts_on: f.starts_on, ends_on: f.ends_on,
+              office_ids: [...playing], office_colors: f.colors }
           : chili
             ? { kind: 'chili', title: f.title, description: f.description, starts_on: f.starts_on, ends_on: f.ends_on, office_id: f.office_id || null, chilis: chiliBody() }
             : { ...rest, kind: 'stats', office_id: f.office_id || null };
@@ -194,9 +238,11 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
       const bases = {};
       for (const k of changed) {
         if (k === 'squares_text') { body.squares = squares; continue; }
-        if (k === 'office_ids') { body.office_ids = [...playing]; continue; }
+        if (k === 'office_ids') { body.office_ids = [...playing]; if (conquest) body.office_colors = f.colors; continue; }
+        if (k === 'colors_key') { body.office_colors = f.colors; continue; }
         if (k === 'player_ids') { body.player_ids = [...picked]; continue; }
         if (duel && (k === 'ends_on' || k === 'office_id')) continue;   // follows the start / not used
+        if (conquest && k === 'office_id') continue;                     // not used: the playing offices are
         if (k === 'chilis_key') { body.chilis = f.chilis.map((r) => ({ id: r.id || null, week_of: r.week_of, cook_user_id: r.cook_user_id || null, cook_name: r.cook_user_id ? '' : r.cook_name })); continue; }
         body[k] = k === 'office_id' ? (f.office_id || null) : f[k];
         if (TEXT.includes(k)) bases[k] = baseOverride && k in baseOverride ? baseOverride[k] : base[k];
@@ -235,7 +281,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
   return (
     <div className="ch-page ch-form-page">
       <div className="proj-head">
-        <h1 className="wi-h"><IconMedal size={24} /> {isEdit ? (bingo ? 'Edit CAGEO' : chili ? 'Edit chili cook-off' : duel ? 'Edit GeoGuessr 1v1' : 'Edit challenge') : 'New challenge'}</h1>
+        <h1 className="wi-h"><IconMedal size={24} /> {isEdit ? (bingo ? 'Edit CAGEO' : chili ? 'Edit chili cook-off' : duel ? 'Edit GeoGuessr 1v1' : conquest ? 'Edit World Conquest' : 'Edit challenge') : 'New challenge'}</h1>
       </div>
       <form className="ch-form ch-panel" onSubmit={(e) => { e.preventDefault(); send(); }} noValidate>
         {!isEdit && (
@@ -254,7 +300,11 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
               <label className={`ch-seg-opt${duel ? ' on' : ''}`}>
                 <input type="radio" name="kind" value="duel" checked={duel} onChange={() => pickKind('duel')} /> GeoGuessr 1v1
               </label>
+              <label className={`ch-seg-opt${conquest ? ' on' : ''}`}>
+                <input type="radio" name="kind" value="conquest" checked={conquest} onChange={() => pickKind('conquest')} /> World Conquest
+              </label>
             </div>
+            {conquest && <span className="ch-hint">Office GeoGuessr all season: each office pastes its daily result, and every country goes to the office with the best record there (most 5Ks, then the best score). Most countries at the end wins. The globe shows who owns what.</span>}
             {duel && <span className="ch-hint">Individual GeoGuessr: a random round robin Monday to Friday (one matchup a day, higher daily score wins), then a seeded tournament the next Monday to Wednesday with games for every place. Winners: the tournament champion and the highest average score.</span>}
             {chili && <span className="ch-hint">One chili a week, rated 1 to 10 by everyone, blind and secret. The best average wins, revealed after the last chili.</span>}
             {bingo && <span className="ch-hint">Offices share one 5×5 card and mark one square a day for what their GeoGuessr round earned (honor system). Prizes: first CAGEO (five in a row) and four corners.</span>}
@@ -273,7 +323,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
         <label className="ch-field">
           <span className="ch-label">Title</span>
           <input className={`field ch-input${bad.title ? ' ch-bad' : ''}`} maxLength={LIMITS.title} value={f.title}
-            onChange={(e) => set('title', e.target.value)} placeholder={bingo ? 'October CAGEO' : chili ? 'Chili Cook-Off' : duel ? 'December GeoGuessr 1v1' : 'October Step Challenge'} />
+            onChange={(e) => set('title', e.target.value)} placeholder={bingo ? 'October CAGEO' : chili ? 'Chili Cook-Off' : duel ? 'December GeoGuessr 1v1' : conquest ? 'World Conquest' : 'October Step Challenge'} />
           {bad.title && <span className="ch-field-err">{bad.title}</span>}
         </label>
         <div className="ch-field">
@@ -392,12 +442,18 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
             </label>
           </div>
           <div className="ch-ideas-row">
-            <button type="button" className="ch-idea" onClick={() => setMany(thisMonth)}>This month</button>
-            <button type="button" className="ch-idea" onClick={() => setMany(nextMonth)}>Next month</button>
+            {conquest ? (<>
+              <button type="button" className="ch-idea" onClick={() => setMany(quarterOf(today))}>This quarter</button>
+              <button type="button" className="ch-idea" onClick={() => setMany(nextQuarter(today))}>Next quarter</button>
+            </>) : (<>
+              <button type="button" className="ch-idea" onClick={() => setMany(thisMonth)}>This month</button>
+              <button type="button" className="ch-idea" onClick={() => setMany(nextMonth)}>Next month</button>
+            </>)}
             {range && <span className="ch-hint">{range}</span>}
           </div>
           {(bad.starts_on || bad.ends_on) && <span className="ch-field-err">{bad.starts_on || bad.ends_on}</span>}
           {datesMoved && stats && <span className="ch-hint ch-warn"><IconAlert size={13} /> Entries outside the new dates stop counting (they’re kept, and count again if the dates move back).</span>}
+          {datesMoved && conquest && <span className="ch-hint ch-warn"><IconAlert size={13} /> Games outside the new dates stop counting (they’re kept, and count again if the dates move back).</span>}
         </div>
         )}
         {bingo && (
@@ -438,7 +494,36 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
             </div>
           </>
         )}
-        {!bingo && !duel && (
+        {conquest && (
+          <fieldset className="ch-fieldset">
+            <legend className="ch-label">Offices playing <span className="ch-opt">(each one’s color on the globe)</span></legend>
+            <div className="cq-form-offices">
+              {offices.map((o) => {
+                const on = playing.has(o.id);
+                const locked = on && o.marked;
+                const col = colorOf(f.colors[o.id]);
+                return (
+                  <div key={o.id} className={`cq-form-office${on ? ' on' : ''}`}>
+                    <label className="cq-form-check" title={locked ? `${o.name} has played, so it stays in the game.` : undefined}>
+                      <input type="checkbox" checked={on} disabled={locked} onChange={() => toggleOffice(o.id)} />
+                      {o.name}{o.geo_on ? <span className="ch-opt"> GeoGuessr</span> : null}{o.archived ? ' (archived)' : ''}
+                    </label>
+                    {on && (
+                      <span className="cq-form-color">
+                        <span className="cq-swatch" style={{ background: col.hex }} aria-hidden="true" />
+                        <select className="field" aria-label={`${o.name} color`} value={f.colors[o.id] || ''} onChange={(e) => setColor(o.id, e.target.value)}>
+                          {COLORS.map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}
+                        </select>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {bad.office_ids && <span className="ch-field-err">{bad.office_ids}</span>}
+          </fieldset>
+        )}
+        {!bingo && !duel && !conquest && (
         <div className="ch-form-row">
           <label className="ch-field">
             <span className="ch-label">{chili ? 'Who rates' : 'Who takes part'}</span>
@@ -460,7 +545,7 @@ export default function ChallengeForm({ mode, challenge = null, defaults = null,
         <div className="ch-form-actions">
           <Link href={isEdit ? `/culture/challenges/${challenge.id}` : '/culture/challenges'} prefetch={false} className="btn btn-plain">Cancel</Link>
           <button type="submit" className="btn btn-lime wi" disabled={busy || (isEdit && !changed.length)}>
-            <IconCheck size={15} /> {busy ? 'Saving…' : isEdit ? 'Save changes' : bingo ? 'Create CAGEO' : chili ? 'Create cook-off' : duel ? 'Create 1v1' : 'Create challenge'}
+            <IconCheck size={15} /> {busy ? 'Saving…' : isEdit ? 'Save changes' : bingo ? 'Create CAGEO' : chili ? 'Create cook-off' : duel ? 'Create 1v1' : conquest ? 'Create World Conquest' : 'Create challenge'}
           </button>
         </div>
       </form>

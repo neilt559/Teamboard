@@ -25,6 +25,8 @@ import './styles/challenges.css';
 import './styles/bingo.css';
 // GeoGuessr 1v1 (2026-11-30): the 1v1 challenge page.
 import './styles/duel.css';
+// World Conquest (2026-12-11): the conquest challenge page, its globe and its card lines.
+import './styles/conquest.css';
 
 export const metadata = {
   title: { default: 'TeamBoard', template: '%s · TeamBoard' },
